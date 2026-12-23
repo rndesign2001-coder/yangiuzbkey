@@ -30,6 +30,7 @@ import uz.yangiuzbkey.keyboard.keyboard.Icons
 import uz.yangiuzbkey.keyboard.settings.ScreenshotPermissionActivity
 import uz.yangiuzbkey.keyboard.theme.ResolvedStyle
 import uz.yangiuzbkey.keyboard.util.Prefs
+import uz.yangiuzbkey.keyboard.util.TextOps
 import java.io.File
 
 /** Clipboard history kept on the device only (never synced or uploaded). */
@@ -37,6 +38,8 @@ class ClipboardHistory(private val context: Context) {
     class Item(val text: String, var pinned: Boolean, val time: Long)
 
     private val file get() = File(context.filesDir, "clipboard.json")
+    /** Mark of the last clip that was looked at (its time, or a hash on old Android). */
+    private val seen get() = File(context.filesDir, "clip_seen")
     val items = ArrayList<Item>()
 
     init { load() }
@@ -72,6 +75,20 @@ class ClipboardHistory(private val context: Context) {
         save()
     }
 
+    /** Drops unpinned clips older than the time chosen in the settings (0 = keep). */
+    fun purge(maxAgeMs: Long) {
+        if (maxAgeMs <= 0) return
+        val limit = System.currentTimeMillis() - maxAgeMs
+        if (items.removeAll { !it.pinned && it.time < limit }) save()
+    }
+
+    /** Clips containing [query], in any script or case. */
+    fun find(query: String): List<Item> {
+        val q = TextOps.searchKey(query)
+        val all = sorted()
+        return if (q.isEmpty()) all else all.filter { q in TextOps.searchKey(it.text) || it.text.contains(query, ignoreCase = true) }
+    }
+
     fun togglePin(item: Item) { item.pinned = !item.pinned; save() }
     fun remove(item: Item) { items.remove(item); save() }
     fun clearUnpinned() { items.removeAll { !it.pinned }; save() }
@@ -79,10 +96,21 @@ class ClipboardHistory(private val context: Context) {
     /** Pinned clips first, then newest. */
     fun sorted(): List<Item> = items.sortedWith(compareByDescending<Item> { it.pinned }.thenByDescending { it.time })
 
-    /** Reads the current primary clip, skipping clips the source app marked sensitive. */
-    fun capture(cm: ClipboardManager) {
+    /**
+     * Reads the current primary clip, skipping clips the source app marked sensitive.
+     * [changed] is true when the system reported a new copy; otherwise a clip that was
+     * already seen is ignored, so deleted and expired clips do not come back.
+     * With [keep] false (incognito) the clip is only marked as seen.
+     */
+    fun capture(cm: ClipboardManager, changed: Boolean, keep: Boolean) {
+        purge(Prefs(context).clipKeepHours * 3_600_000L)
         try {
             val clip: ClipData = cm.primaryClip ?: return
+            val stamp = if (Build.VERSION.SDK_INT >= 26) clip.description?.timestamp ?: 0L else 0L
+            val mark = if (stamp != 0L) "t$stamp" else "h${clip.getItemAt(0)?.text?.toString().hashCode()}"
+            val old = if (seen.exists()) seen.readText() else ""
+            if (mark != old) seen.writeText(mark) else if (!changed) return
+            if (!keep) return
             if (Build.VERSION.SDK_INT >= 24) {
                 val extras = clip.description?.extras
                 if (extras != null && extras.getBoolean(EXTRA_IS_SENSITIVE)) return
@@ -106,6 +134,7 @@ class ClipboardPanel(context: Context, private val history: ClipboardHistory) : 
         fun onClipPaste(text: String)
         fun onClipClose()
         fun onImagePaste(uri: Uri)
+        fun onClipSearch()
     }
 
     var listener: Listener? = null
@@ -149,6 +178,7 @@ class ClipboardPanel(context: Context, private val history: ClipboardHistory) : 
     }
 
     fun refresh() {
+        history.purge(prefs.clipKeepHours * 3_600_000L)
         list.removeAllViews()
         val st = style
         val all = history.sorted()
@@ -302,8 +332,8 @@ class ClipboardPanel(context: Context, private val history: ClipboardHistory) : 
     private inner class Header(context: Context) : View(context) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
-        private var pressed = 0 // 1 = back, 2 = pin, 3 = trash, 4 = screenshots
-        private val back = RectF(); private val pin = RectF(); private val trash = RectF(); private val shot = RectF()
+        private var pressed = 0 // 1 = back, 2 = pin, 3 = trash, 4 = screenshots, 5 = search
+        private val back = RectF(); private val pin = RectF(); private val trash = RectF(); private val shot = RectF(); private val find = RectF()
 
         override fun onDraw(canvas: Canvas) {
             val st = style ?: return
@@ -313,7 +343,8 @@ class ClipboardPanel(context: Context, private val history: ClipboardHistory) : 
             back.set(0f, 0f, 56 * d, h)
             trash.set(w - 52 * d, 0f, w - 4 * d, h); pin.set(trash.left - 48 * d, 0f, trash.left, h)
             shot.set(pin.left - 48 * d, 0f, pin.left, h)
-            val rects = listOf(back, pin, trash, shot)
+            find.set(shot.left - 48 * d, 0f, shot.left, h)
+            val rects = listOf(back, pin, trash, shot, find)
             for ((i, r) in rects.withIndex()) {
                 val on = pressed == i + 1 || (i == 1 && editing)
                 if (on || st.background != null) {
@@ -328,12 +359,13 @@ class ClipboardPanel(context: Context, private val history: ClipboardHistory) : 
             paint.textAlign = Paint.Align.LEFT
             canvas.drawText(context.getString(R.string.tb_clipboard), back.right + 14 * d, h / 2 - (paint.descent() + paint.ascent()) / 2, paint)
             Icons.draw(canvas, Icon.PIN, pin.centerX(), pin.centerY(), 20 * d, if (editing) t.accent else t.stripText)
+            Icons.draw(canvas, Icon.SEARCH, find.centerX(), find.centerY(), 20 * d, t.stripText)
             Icons.draw(canvas, Icon.TRASH, trash.centerX(), trash.centerY(), 20 * d, t.stripText)
             Icons.draw(canvas, Icon.IMAGE, shot.centerX(), shot.centerY(), 20 * d, if (prefs.screenshots) t.accent else t.stripText)
         }
 
         private fun hit(x: Float, y: Float) = when {
-            back.contains(x, y) -> 1; pin.contains(x, y) -> 2; trash.contains(x, y) -> 3; shot.contains(x, y) -> 4; else -> 0
+            back.contains(x, y) -> 1; pin.contains(x, y) -> 2; trash.contains(x, y) -> 3; shot.contains(x, y) -> 4; find.contains(x, y) -> 5; else -> 0
         }
 
         override fun onTouchEvent(e: MotionEvent): Boolean {
@@ -347,6 +379,7 @@ class ClipboardPanel(context: Context, private val history: ClipboardHistory) : 
                             1 -> { editing = false; listener?.onClipClose() }
                             2 -> { editing = !editing; refresh() }
                             4 -> toggleScreenshots()
+                            5 -> listener?.onClipSearch()
                             else -> { history.clearUnpinned(); refresh() }
                         }
                     }

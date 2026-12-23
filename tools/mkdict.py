@@ -34,47 +34,4 @@ for lang, (pat, lim) in specs.items():
 kk = clean(open(f'{src}/w_kk.txt', encoding='utf-8').read().split(), r"[а-яёәіңғүұқөһ]+", 6000)
 open(f'{out}/kk.txt', 'w', encoding='utf-8').write('\n'.join(kk) + '\n'); print('kk', len(kk))
 
-# Uzbek: curated base + multilingual seed, normalised apostrophes
-APOS = "'`ʻʼ‘’"
-def norm_uz(w):
-    w = w.lower()
-    for a in APOS: w = w.replace(a, 'ʻ')
-    w = re.sub(r"([og])ʻ", r"\1ʻ", w)
-    # remaining ʻ not after o/g is the tutuq belgisi ʼ
-    w = re.sub(r"(?<![og])ʻ", "ʼ", w)
-    return w
-base = open(os.path.join(os.path.dirname(__file__), 'uz_base.txt'), encoding='utf-8').read().split()
-seed = open(f'{src}/w_uz.txt', encoding='utf-8').read().split()
-uz = clean([norm_uz(w) for w in base + seed], r"[a-zʻʼ]+", 8000)
-uz = [w for w in uz if w not in ('the', 'jssv')]
-open(f'{out}/uz_latn.txt', 'w', encoding='utf-8').write('\n'.join(uz) + '\n'); print('uz_latn', len(uz))
-
-def to_new(w):
-    w = w.replace('oʻ', 'ō').replace('gʻ', 'ḡ').replace('sh', 'ş').replace('ch', 'ç')
-    return w
-uzn = []
-seen = set()
-for w in uz:
-    n = to_new(w)
-    if n not in seen: seen.add(n); uzn.append(n)
-open(f'{out}/uz_new.txt', 'w', encoding='utf-8').write('\n'.join(uzn) + '\n'); print('uz_new', len(uzn))
-
-LAT2CYR = [('yoʻ','йў'),('ye','е'),('oʻ','ў'),('gʻ','ғ'),('sh','ш'),('ch','ч'),('yo','ё'),('yu','ю'),('ya','я'),('ʼ','ъ'),
-  ('a','а'),('b','б'),('d','д'),('e','е'),('f','ф'),('g','г'),('h','ҳ'),('i','и'),('j','ж'),('k','к'),('l','л'),
-  ('m','м'),('n','н'),('o','о'),('p','п'),('q','қ'),('r','р'),('s','с'),('t','т'),('u','у'),('v','в'),('x','х'),('y','й'),('z','з')]
-def to_cyr(w):
-    r, i = '', 0
-    while i < len(w):
-        for a, b in LAT2CYR:
-            if w.startswith(a, i):
-                if a == 'e' and i == 0: b = 'э'
-                r += b; i += len(a); break
-        else:
-            r += w[i]; i += 1
-    return r
-uzc = []
-seen = set()
-for w in uz:
-    c = to_cyr(w)
-    if c not in seen: seen.add(c); uzc.append(c)
-open(f'{out}/uz_cyrl.txt', 'w', encoding='utf-8').write('\n'.join(uzc) + '\n'); print('uz_cyrl', len(uzc))
+# Uzbek lists come from uz_corpus.py + mkuz.py.

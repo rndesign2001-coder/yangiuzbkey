@@ -23,8 +23,8 @@ android {
         applicationId = "uz.yangiuzbkey.keyboard"
         minSdk = 24
         targetSdk = 36
-        versionCode = 14
-        versionName = "1.0.12"
+        versionCode = 15
+        versionName = "1.1.0"
         vectorDrawables.useSupportLibrary = true
     }
 
@@ -60,6 +60,13 @@ android {
     buildFeatures {
         buildConfig = true
     }
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+        unitTests.all { 
+            it.maxParallelForks = 2
+            System.getProperty("shots")?.let { d -> it.systemProperty("shots", d) }
+        }
+    }
     lint {
         abortOnError = false
         checkReleaseBuilds = false
@@ -77,4 +84,6 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.1")
     implementation("com.google.android.material:material:1.12.0")
     implementation("androidx.preference:preference-ktx:1.2.1")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.16")
 }

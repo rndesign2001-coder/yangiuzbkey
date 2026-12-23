@@ -50,6 +50,7 @@ class SettingsActivity : AppCompatActivity() {
                 "open_themes" -> startActivity(Intent(ctx, ThemesActivity::class.java))
                 "open_key_design" -> startActivity(Intent(ctx, KeyDesignActivity::class.java))
                 "open_languages" -> startActivity(Intent(ctx, LanguagesActivity::class.java))
+                "open_alphabet" -> startActivity(Intent(ctx, AlphabetActivity::class.java))
                 "toolbar_reset" -> {
                     Prefs(ctx).sp.edit().remove("toolbar_items").apply()
                     Toast.makeText(ctx, R.string.toolbar_reset_done, Toast.LENGTH_SHORT).show()

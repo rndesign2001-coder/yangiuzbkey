@@ -20,4 +20,16 @@
         <item>left</item>
         <item>right</item>
     </string-array>
+    <string-array name="clip_keep_entries">
+        <item>Oʻchirilmasin</item>
+        <item>1 soatdan keyin</item>
+        <item>1 kundan keyin</item>
+        <item>7 kundan keyin</item>
+    </string-array>
+    <string-array name="clip_keep_values">
+        <item>0</item>
+        <item>1</item>
+        <item>24</item>
+        <item>168</item>
+    </string-array>
 </resources>

@@ -224,9 +224,10 @@ class KeyboardView @JvmOverloads constructor(context: Context, attrs: AttributeS
                 }
             }
             Key.SPACE -> {
-                labelPaint.color = t.hint
-                labelPaint.textSize = kh * 0.26f * st.fontScale
                 val s = k.label
+                val sign = s == "␣" // number pad: a small key marked with the space sign
+                labelPaint.color = if (sign) textColor else t.hint
+                labelPaint.textSize = kh * (if (sign) 0.5f else 0.26f) * st.fontScale
                 fit(s, tmp.width() * 0.8f)
                 canvas.drawText(s, cx, cy - (labelPaint.descent() + labelPaint.ascent()) / 2, labelPaint)
             }

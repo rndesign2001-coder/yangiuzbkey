@@ -8,8 +8,10 @@ Android uchun oʻzbekcha klaviatura: lotin va kirill yozuvi, soʻz takliflari, o
 
 ## Imkoniyatlar
 
-- Oʻzbek (lotin va kirill), rus, ingliz, qozoq va turk tillari; oʻ / gʻ avtomatik tuzatish
-- Soʻz takliflari va lugʻat, lugʻatni eksport/import qilish
+- Oʻzbek (yangi alifbo, lotin va kirill), rus, ingliz, turk, qozoq, nemis, fransuz va ispan tillari; oʻ / gʻ avtomatik tuzatish
+- 60 000 soʻzli oʻzbekcha lugʻat, keyingi soʻz takliflari, keraksiz taklifni bosib turib oʻchirish
+- Yangi alifbo yordamchisi: uch yozuv orasida oʻgirish, boshqa ilovalarda matnni belgilab «Yangi alifboga»
+- Emoji va buferda qidiruv, buferni avtomatik tozalash
 - Barmoqni sirpantirib yozish (glide typing) va ovozli kiritish
 - Mavzular va **Tugmalar dizayni**: 9 ta tugma uslubi (Toʻldirilgan, Boʻrtma, Gradient, Kapsula, Shisha, Neon, Kontur, Chiziqcha, Yassi), burchak, oraliq va shrift oʻlchami
 - 3 sahifali belgilar paneli, uzoq bosishda qoʻshimcha belgilar, emoji
@@ -53,5 +55,9 @@ Ular boʻlmasa, Release ichiga debug APK qoʻyiladi.
 | `app/src/main/java/uz/yangiuzbkey/keyboard/settings` | Sozlamalar ekranlari |
 | `app/src/main/java/uz/yangiuzbkey/keyboard/theme` | Mavzular va tugma uslublari |
 | `app/src/main/assets` | Lugʻatlar va emoji |
-| `tools/` | Lugʻat (`mkdict.py`) va ikonka (`mkicons.py`) generatorlari |
+| `tools/` | Lugʻat (`uz_corpus.py`, `mkuz.py`, `mkdict.py`), emoji nomlari (`mkemoji.py`) va ikonka (`mkicons.py`) generatorlari |
 | `store/` | Play Market rasmlari va logotip |
+
+## Maʼlumot manbalari
+
+Oʻzbekcha soʻz chastotalari Vikipediya (CC BY-SA) hamda OPUS (QED, TED2020, Tatoeba) matnlaridan hisoblangan; emoji nomlari Unicode CLDR dan olingan.

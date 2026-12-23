@@ -234,8 +234,20 @@ object LayoutBuilder {
         return KeyboardLayout(rows, mode, 10f)
     }
 
+    /** @param back opened with the 1234 key from a text field: adds ABC and space. */
     fun numpad(phone: Boolean, back: Boolean = false): KeyboardLayout {
         val rows = ArrayList<List<Key>>()
+        if (back) {
+            // Narrow side columns keep the digits big.
+            fun side(s: String, pops: String) = Key.char(s, tokens(pops), 0.7f)
+            fun digits(s: String) = tokens(s).map { Key.char(it, digitPopups[it] ?: emptyList(), 1.2f) }
+            rows += listOf(side("+", "± ×")) + digits("123") + Key.func(Key.DELETE, weight = 0.7f, repeatable = true)
+            rows += listOf(side("-", "_ –")) + digits("456") + Key(Key.SPACE, "␣", " ", weight = 0.7f)
+            rows += listOf(side("*", "× #")) + digits("789") + side("/", "÷ %")
+            rows += listOf(Key.func(Key.ALPHA, "ABC", 0.7f), Key.char(",", tokens("; :"), 1.2f), Key.char("0", tokens("ⁿ ∅"), 1.2f),
+                Key.char(".", tokens(": % ="), 1.2f), Key.func(Key.ENTER, weight = 0.7f))
+            return KeyboardLayout(rows, Mode.NUMPAD, 5f)
+        }
         if (phone) {
             rows += symRow("1 2 3 (")
             rows += symRow("4 5 6 )")
@@ -245,7 +257,7 @@ object LayoutBuilder {
             rows += symRow("1 2 3 -")
             rows += symRow("4 5 6 ,")
             rows += symRow("7 8 9") + Key.func(Key.DELETE, repeatable = true)
-            rows += listOf(if (back) Key.func(Key.ALPHA, "ABC") else Key.char("+", tokens("± *")), Key.char("0", if (back) tokens("+") else emptyList()), Key.char(".", tokens("/ %")), Key.func(Key.ENTER))
+            rows += listOf(Key.char("+", tokens("± *")), Key.char("0"), Key.char(".", tokens("/ %")), Key.func(Key.ENTER))
         }
         return KeyboardLayout(rows, if (phone) Mode.PHONE else Mode.NUMPAD, 4f)
     }

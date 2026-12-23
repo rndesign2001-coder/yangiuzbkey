@@ -107,7 +107,7 @@
     <string name="clip_show_more">Koʻproq koʻrsat</string>
     <string name="clip_show_less">Kamroq koʻrsat</string>
     <string name="clipboard_clear">Tozalash</string>
-    <string name="converted">Matn yangi alifboga oʻtkazildi</string>
+    <string name="converted">Matn oʻgirildi</string>
     <string name="nothing_to_convert">Oʻtkazish uchun matn yoʻq</string>
     <string name="back">Orqaga</string>
     <string name="abc">ABC</string>
@@ -190,4 +190,28 @@
     <string name="theme_style_glass">Shisha</string>
     <string name="theme_style_neon">Neon</string>
     <string name="theme_style_underline">Chiziqcha</string>
+    <string name="convert_undo">Avvalgi matnni qaytarish</string>
+    <string name="word_forgotten">«%1$s» endi taklif qilinmaydi</string>
+    <string name="forget_word">«%1$s» taklif qilinmasinmi?</string>
+    <string name="forget_yes">Oʻchirish</string>
+    <string name="forget_no">Qolsin</string>
+    <string name="search_emoji">Emoji izlash…</string>
+    <string name="search_clips">Buferda izlash…</string>
+    <string name="search_none">Topilmadi</string>
+    <string name="pref_clip_keep">Buferni avtomatik tozalash</string>
+    <string name="alphabet_title">Yangi alifbo yordamchisi</string>
+    <string name="alphabet_summary">Qoʻllanma va matnni bir yozuvdan boshqasiga oʻgirish</string>
+    <string name="alphabet_open">Yangi alifbo yordamchisi</string>
+    <string name="alphabet_intro">Lotin yozuviga asoslangan yangi oʻzbek alifbosi 28 ta harf va 1 ta tutuq belgisidan iborat. Qonun (OʻRQ-1184) 2026-yil 21-oktabrda imzolangan va 2027-yil 22-aprelda kuchga kiradi.</string>
+    <string name="alphabet_letters">Oʻzgargan harflar</string>
+    <string name="alphabet_typing">Klaviaturada yozish</string>
+    <string name="alphabet_typing_text">«Oʻzbek (yangi)» tartibida Ö, Ğ, Ş, Ç harflarining alohida tugmasi bor. Ketma-ket s va h yozsangiz, ular ş ga aylanadi. Boshqa ilovada matnni belgilab, chiqqan menyudan «Yangi alifboga» ni tanlasangiz, matn oʻsha joyda oʻgiriladi.</string>
+    <string name="alphabet_convert">Matnni oʻgirish</string>
+    <string name="alphabet_input">Matnni shu yerga yozing yoki qoʻying</string>
+    <string name="alphabet_note">Havola, email va @nomlar oʻzgarmaydi. Chet el soʻzlari va ismlarni tekshirib chiqing.</string>
+    <string name="to_new">Yangi</string>
+    <string name="to_latn">Lotin</string>
+    <string name="to_cyrl">Кирилл</string>
+    <string name="process_text">Yangi alifboga</string>
+    <string name="copy_result">Nusxa olish</string>
 </resources>

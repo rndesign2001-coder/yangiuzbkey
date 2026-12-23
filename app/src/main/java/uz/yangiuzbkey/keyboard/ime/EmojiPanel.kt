@@ -30,6 +30,7 @@ class EmojiPanel(context: Context) : LinearLayout(context) {
         fun onEmoji(emoji: String)
         fun onEmojiDelete()
         fun onEmojiClose()
+        fun onEmojiSearch()
     }
 
     private class Category(val id: String, val icon: String, val items: List<String>)
@@ -105,13 +106,20 @@ class EmojiPanel(context: Context) : LinearLayout(context) {
     private fun recents(): List<String> =
         (prefs.sp.getString("emoji_recent", "") ?: "").split(' ').filter { it.isNotEmpty() }
 
-    private fun addRecent(e: String) {
+    /** False for emoji newer than this phone's font. */
+    fun canShow(e: String): Boolean {
+        if (known.isEmpty()) known = load(context).flatMapTo(HashSet()) { it.items }
+        return e in known
+    }
+    private var known: Set<String> = emptySet()
+
+    fun addRecent(e: String) {
         val list = ArrayList(recents()); list.remove(e); list.add(0, e)
         prefs.sp.edit().putString("emoji_recent", list.take(32).joinToString(" ")).apply()
         if (current == 0) return // keep the grid stable while the user taps
     }
 
-    /** Bottom bar: ABC · category tabs · delete (repeats while held). */
+    /** Bottom bar: ABC · search · category tabs · delete (repeats while held). */
     private inner class TabBar(context: Context) : View(context) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
         private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -121,7 +129,7 @@ class EmojiPanel(context: Context) : LinearLayout(context) {
             override fun run() { listener?.onEmojiDelete(); handler.postDelayed(this, 60) }
         }
 
-        private fun slotCount() = categories.size + 1 + 2 // recents + cats + ABC + delete
+        private fun slotCount() = categories.size + 1 + 3 // recents + cats + ABC + search + delete
         private fun slotRect(i: Int, out: RectF) {
             val w = width.toFloat() / slotCount(); out.set(i * w, 0f, (i + 1) * w, height.toFloat())
         }
@@ -134,7 +142,7 @@ class EmojiPanel(context: Context) : LinearLayout(context) {
             val n = slotCount()
             for (i in 0 until n) {
                 slotRect(i, r)
-                val catIdx = i - 1 // slot 0 = ABC, last = delete
+                val catIdx = i - 2 // slot 0 = ABC, 1 = search, last = delete
                 val selected = catIdx == current
                 if (selected || pressedIdx == i) {
                     fill.color = if (selected) t.keyFuncBg else t.keyPressed
@@ -145,6 +153,7 @@ class EmojiPanel(context: Context) : LinearLayout(context) {
                         paint.color = t.stripText; paint.textSize = 14 * d; paint.isFakeBoldText = true
                         canvas.drawText("ABC", r.centerX(), r.centerY() - (paint.descent() + paint.ascent()) / 2, paint)
                     }
+                    i == 1 -> Icons.draw(canvas, Icon.SEARCH, r.centerX(), r.centerY(), 20 * d, t.stripText)
                     i == n - 1 -> Icons.draw(canvas, Icon.DELETE, r.centerX(), r.centerY(), 22 * d, t.stripText)
                     else -> {
                         val label = if (catIdx == 0) "🕘" else categories[catIdx - 1].icon
@@ -172,8 +181,9 @@ class EmojiPanel(context: Context) : LinearLayout(context) {
                     val i = pressedIdx; pressedIdx = -2; invalidate()
                     if (i == hit(e.x)) when (i) {
                         0 -> listener?.onEmojiClose()
+                        1 -> listener?.onEmojiSearch()
                         slotCount() - 1 -> Unit
-                        else -> select(i - 1)
+                        else -> select(i - 2)
                     }
                 }
                 MotionEvent.ACTION_CANCEL -> { handler.removeCallbacks(repeat); pressedIdx = -2; invalidate() }

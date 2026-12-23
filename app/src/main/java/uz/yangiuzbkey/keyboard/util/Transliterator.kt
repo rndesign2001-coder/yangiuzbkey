@@ -45,18 +45,38 @@ object Transliterator {
         }
     }
 
+    /** Links, e-mail addresses and @names must survive a script change untouched. */
+    private val PROTECTED = Regex(
+        "(?:https?://|www\\.)\\S+|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+|@[A-Za-z0-9_]+|" +
+            "(?<![\\p{L}\\p{N}])(?:[A-Za-z0-9-]+\\.)+(?:com|uz|ru|org|net|info|io|me|tv|app|dev|edu|gov)(?![\\p{L}\\p{N}])(?:/\\S*)?",
+        RegexOption.IGNORE_CASE)
+
     /** Converts [text] to the [target] script, detecting the source script. */
     fun convert(text: String, target: String): String {
-        val latin = when (detect(text)) {
-            CYRL -> cyrToLat(text)
-            NEW -> newToLat(text)
-            else -> normalizeLatin(text)
+        val source = detect(PROTECTED.replace(text, " "))
+        val sb = StringBuilder(text.length + 8)
+        var at = 0
+        for (m in PROTECTED.findAll(text)) {
+            sb.append(convertPlain(text.substring(at, m.range.first), source, target)).append(m.value)
+            at = m.range.last + 1
         }
+        return sb.append(convertPlain(text.substring(at), source, target)).toString()
+    }
+
+    private fun convertPlain(text: String, source: String, target: String): String {
+        val latin = toLatin(text, source)
         return when (target) {
             CYRL -> latToCyr(latin)
             NEW -> latToNew(latin)
             else -> latin
         }
+    }
+
+    /** Any of the three scripts to Latin 1995. */
+    fun toLatin(text: String, source: String = detect(text)): String = when (source) {
+        CYRL -> cyrToLat(text)
+        NEW -> newToLat(text)
+        else -> normalizeLatin(text)
     }
 
     // ---------- Cyrillic -> Latin ----------
@@ -160,6 +180,17 @@ object Transliterator {
 
     // ---------- Latin -> Cyrillic ----------
 
+    /** Loan words whose Cyrillic spelling cannot be derived letter by letter. */
+    private val cyrStems = mapOf(
+        "sentabr" to "сентябр", "oktabr" to "октябр", "noyabr" to "ноябр", "dekabr" to "декабр",
+        "yanvar" to "январ", "fevral" to "феврал", "aprel" to "апрел", "iyun" to "июн", "iyul" to "июл",
+        "sirk" to "цирк", "sement" to "цемент", "konsert" to "концерт", "litsey" to "лицей",
+        "protsent" to "процент", "protsess" to "процесс", "ofitser" to "офицер", "retsept" to "рецепт",
+        "stansiya" to "станция", "poyezd" to "поезд", "obyekt" to "объект", "subyekt" to "субъект",
+    ).entries.sortedByDescending { it.key.length }
+    /** Written with a final soft sign only when nothing follows: сентябрь, but сентябрда. */
+    private val softEnd = setOf("сентябр", "октябр", "ноябр", "декабр", "январ", "феврал", "апрел", "июн", "июл")
+
     fun latToCyr(input: String): String {
         val s = normalizeLatin(input)
         val sb = StringBuilder(s.length)
@@ -177,6 +208,20 @@ object Transliterator {
                 sb.append(if (up) cyr.uppercaseChar() else cyr); i += len
             }
             if (c !in 'a'..'z' && c !in 'A'..'Z' && c != TUTUQ) { sb.append(c); i++; continue }
+            if (wordStart) {
+                val stem = cyrStems.firstOrNull { s.startsWith(it.key, i, ignoreCase = true) }
+                if (stem != null) {
+                    val end = i + stem.key.length
+                    val cyr = if (stem.value in softEnd && !at(end).isLetter()) stem.value + "ь" else stem.value
+                    sb.append(when {
+                        up && ln != n -> cyr.uppercase()
+                        up -> cyr.replaceFirstChar { it.uppercaseChar() }
+                        else -> cyr
+                    })
+                    i = end; continue
+                }
+            }
+            if (lc == 't' && s.startsWith("tsiya", i, ignoreCase = true)) { put('ц', 2); continue }
             when {
                 lc == 's' && ln == 'h' -> put('ш', 2)
                 lc == 'c' && ln == 'h' -> put('ч', 2)

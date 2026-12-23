@@ -27,6 +27,9 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("clip_screenshots", false)
         set(v) { sp.edit().putBoolean("clip_screenshots", v).apply() }
 
+    /** Unpinned clips are deleted after this many hours; 0 keeps them. */
+    val clipKeepHours get() = sp.getString("clip_keep", "0")?.toLongOrNull() ?: 0L
+
     val autoConvert get() = sp.getBoolean("auto_convert", true)
     val apostrophe: String get() = sp.getString("apostrophe", "ʼ") ?: "ʼ"
 

@@ -69,6 +69,10 @@ class MainActivity : AppCompatActivity() {
         nav(R.string.open_languages, LanguagesActivity::class.java)
         nav(R.string.open_settings, SettingsActivity::class.java)
         col.addView(buttons)
+        col.addView(MaterialButton(this).apply {
+            text = getString(R.string.alphabet_open)
+            setOnClickListener { startActivity(Intent(this@MainActivity, AlphabetActivity::class.java)) }
+        }, LinearLayout.LayoutParams(MATCH, WRAP).apply { marginStart = dp(4); marginEnd = dp(4) })
 
         col.addView(text("🔒  " + getString(R.string.privacy_note), 13f, attr = com.google.android.material.R.attr.colorOnSurfaceVariant).apply {
             setPadding(dp(8), dp(24), dp(8), dp(8))

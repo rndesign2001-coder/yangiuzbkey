@@ -21,6 +21,7 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -41,6 +42,7 @@ import uz.yangiuzbkey.keyboard.settings.SettingsActivity
 import uz.yangiuzbkey.keyboard.settings.ThemesActivity
 import uz.yangiuzbkey.keyboard.theme.ThemeManager
 import uz.yangiuzbkey.keyboard.util.Prefs
+import uz.yangiuzbkey.keyboard.util.TextOps
 import uz.yangiuzbkey.keyboard.util.Transliterator
 
 /**
@@ -82,10 +84,9 @@ class YangiKeyboardService : InputMethodService(), KeyboardView.Listener, Sugges
     private var expectedSelEnd = -1
     private var layoutDirty = true
     private var styleDirty = true
-    private var swipeWords = 0
     private var navInset = 0
 
-    private val clipListener = ClipboardManager.OnPrimaryClipChangedListener { clipboard?.let { clipHistory.capture(it) } }
+    private val clipListener = ClipboardManager.OnPrimaryClipChangedListener { captureClip(true) }
 
     override fun onCreate() {
         super.onCreate()
@@ -102,7 +103,8 @@ class YangiKeyboardService : InputMethodService(), KeyboardView.Listener, Sugges
     override fun onDestroy() {
         prefs.sp.unregisterOnSharedPreferenceChangeListener(this)
         try { clipboard?.removePrimaryClipChangedListener(clipListener) } catch (_: Exception) {}
-        engine.flush()
+        stopVoice()
+        engine.close()
         super.onDestroy()
     }
 
@@ -153,7 +155,6 @@ class YangiKeyboardService : InputMethodService(), KeyboardView.Listener, Sugges
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
         if (!restarting) lastWord = ""
         super.onStartInputView(info, restarting)
-        clipboard?.let { clipHistory.capture(it) }
         val cls = info.inputType and InputType.TYPE_MASK_CLASS
         val vari = info.inputType and InputType.TYPE_MASK_VARIATION
         rawInput = info.inputType == InputType.TYPE_NULL
@@ -168,8 +169,8 @@ class YangiKeyboardService : InputMethodService(), KeyboardView.Listener, Sugges
         }
         noSuggest = rawInput || password || variant != FieldVariant.NORMAL ||
             info.inputType and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS != 0 || cls != InputType.TYPE_CLASS_TEXT
-        manualNumpad = false
-        mode = when (cls) {
+        manualNumpad = restarting && manualNumpad && cls == InputType.TYPE_CLASS_TEXT
+        mode = if (manualNumpad) Mode.NUMPAD else when (cls) {
             InputType.TYPE_CLASS_NUMBER, InputType.TYPE_CLASS_DATETIME -> Mode.NUMPAD
             InputType.TYPE_CLASS_PHONE -> Mode.PHONE
             else -> Mode.ALPHA
@@ -177,8 +178,14 @@ class YangiKeyboardService : InputMethodService(), KeyboardView.Listener, Sugges
         lang = Languages.byId(prefs.currentLanguage)
         engine.load(lang)
         incognito = prefs.incognito || info.imeOptions and 0x1000000 != 0
-        composing.setLength(0); revert = null; oneShotShift = false
-        closePanels()
+        captureClip(false)
+        composing.setLength(0); revert = null; glideWord = null
+        // A new field starts in lower case; updateShift() below turns capitals on only
+        // where the text needs them. Caps lock survives a restart of the same field.
+        oneShotShift = false
+        if (::kv.isInitialized && !(restarting && kv.shift == KeyboardView.ShiftState.LOCKED)) kv.shift = KeyboardView.ShiftState.OFF
+        // Some apps restart the field after every paste: keep the open panel or search then.
+        if (!restarting) { endSearch(); closePanels() }
         applySettings(force = true)
         updateEnter(info)
         updateShift()
@@ -187,7 +194,10 @@ class YangiKeyboardService : InputMethodService(), KeyboardView.Listener, Sugges
 
     override fun onFinishInputView(finishingInput: Boolean) {
         finishComposing()
+        endSearch()
+        stopVoice()
         if (::kv.isInitialized) kv.cancelAll()
+        incognito = prefs.incognito
         engine.flush()
         super.onFinishInputView(finishingInput)
     }
@@ -281,8 +291,9 @@ class YangiKeyboardService : InputMethodService(), KeyboardView.Listener, Sugges
         kv.heightPercent = prefs.heightPercent
         kv.longPressMs = prefs.longPressMs
         kv.keyPopup = prefs.keyPopup
-        kv.spaceCursor = prefs.spaceCursor
-        kv.spaceLang = prefs.spaceLang && prefs.languages.size > 1
+        val pad = mode == Mode.NUMPAD || mode == Mode.PHONE
+        kv.spaceCursor = prefs.spaceCursor && !pad
+        kv.spaceLang = prefs.spaceLang && prefs.languages.size > 1 && !pad
         kv.deleteSwipe = prefs.deleteSwipe
         kv.locale = lang.locale
         strip.numberRowOn = prefs.numberRow
@@ -292,13 +303,13 @@ class YangiKeyboardService : InputMethodService(), KeyboardView.Listener, Sugges
             if (incognito) add(SuggestionStrip.Action.INCOGNITO)
             if (prefs.oneHand != "off") add(SuggestionStrip.Action.ONE_HAND)
         }
-        kv.glide = prefs.glide && !password && !noSuggest && mode == Mode.ALPHA
+        kv.glide = prefs.glide && (searching || !password && !noSuggest) && mode == Mode.ALPHA
         kv.oneHand = when (prefs.oneHand) { "left" -> -1; "right" -> 1; else -> 0 }
         kv.oneHandFrac = prefs.oneHandWidth / 100f
         applyBottomPadding()
         val alpha = LayoutBuilder.alpha(lang, prefs, prefs.languages.size > 1, variant, password)
         val sym = LayoutBuilder.symbols(lang, prefs, 1, variant)
-        kv.minContentHeight = if (mode == Mode.ALPHA || mode == Mode.SYMBOLS || mode == Mode.SYMBOLS2 || mode == Mode.SYMBOLS3)
+        kv.minContentHeight = if (mode == Mode.ALPHA || mode == Mode.SYMBOLS || mode == Mode.SYMBOLS2 || mode == Mode.SYMBOLS3 || manualNumpad)
             maxOf(kv.naturalHeight(alpha), kv.naturalHeight(sym)) else 0
         kv.setKeyboard(when (mode) {
             Mode.ALPHA -> alpha
@@ -330,7 +341,7 @@ class YangiKeyboardService : InputMethodService(), KeyboardView.Listener, Sugges
         if (!::kv.isInitialized || mode != Mode.ALPHA) return
         if (kv.shift == KeyboardView.ShiftState.LOCKED) return
         val info = currentInputEditorInfo ?: return
-        val auto = prefs.autoCap && !password && variant == FieldVariant.NORMAL && composing.isEmpty() &&
+        val auto = !searching && prefs.autoCap && !password && variant == FieldVariant.NORMAL && composing.isEmpty() &&
             info.inputType and InputType.TYPE_MASK_CLASS == InputType.TYPE_CLASS_TEXT &&
             (currentInputConnection?.getCursorCapsMode(info.inputType) ?: 0) != 0
         if (auto) { kv.shift = KeyboardView.ShiftState.ON; oneShotShift = true }
@@ -362,6 +373,7 @@ class YangiKeyboardService : InputMethodService(), KeyboardView.Listener, Sugges
     }
 
     override fun onKey(key: Key, text: String) {
+        if (searching) { searchType(if (key.code == Key.SPACE) " " else text); return }
         if (key.code == Key.SPACE) { onSpace(); return }
         typeText(text)
     }
@@ -369,7 +381,7 @@ class YangiKeyboardService : InputMethodService(), KeyboardView.Listener, Sugges
     private fun typeText(text: String) {
         val ic = currentInputConnection ?: return
         val isWordChar = text.isNotEmpty() && text.all { it.isLetterOrDigit() || it == Languages.OKINA[0] || it == Languages.TUTUQ[0] || it == '\'' || it == '-' }
-        revert = null
+        revert = null; glideWord = null
         if (rawInput || noSuggest && mode != Mode.ALPHA) {
             ic.commitText(text, 1)
         } else if (isWordChar && mode == Mode.ALPHA || isWordChar && composing.isNotEmpty()) {
@@ -457,7 +469,6 @@ class YangiKeyboardService : InputMethodService(), KeyboardView.Listener, Sugges
     }
 
     override fun onFunctional(code: Int) {
-        val ic = currentInputConnection
         when (code) {
             Key.SHIFT -> {
                 val now = SystemClock.uptimeMillis()
@@ -470,8 +481,8 @@ class YangiKeyboardService : InputMethodService(), KeyboardView.Listener, Sugges
                 oneShotShift = kv.shift == KeyboardView.ShiftState.ON
                 lastShiftTap = now
             }
-            Key.DELETE -> onDelete()
-            Key.ENTER -> onEnter()
+            Key.DELETE -> if (searching) searchDelete() else onDelete()
+            Key.ENTER -> if (searching) endSearch() else onEnter()
             Key.SYMBOLS -> { finishComposing(); setMode(Mode.SYMBOLS) }
             Key.SYMBOLS2 -> setMode(Mode.SYMBOLS2)
             Key.SYMBOLS3 -> setMode(Mode.SYMBOLS3)
@@ -480,8 +491,7 @@ class YangiKeyboardService : InputMethodService(), KeyboardView.Listener, Sugges
             Key.LANG -> nextLanguage()
             Key.EMOJI -> openEmoji()
             Key.SETTINGS -> launch(SettingsActivity::class.java)
-            Key.SPACE -> onSpace()
-            else -> ic?.let { }
+            Key.SPACE -> if (searching) searchType(" ") else onSpace()
         }
     }
 
@@ -495,6 +505,13 @@ class YangiKeyboardService : InputMethodService(), KeyboardView.Listener, Sugges
 
     private fun onDelete() {
         val ic = currentInputConnection ?: return
+        // Right after a glide, one tap removes the whole word that was guessed.
+        val glided = glideWord
+        glideWord = null
+        if (glided != null && ic.getSelectedText(0).isNullOrEmpty() && ic.getTextBeforeCursor(glided.length, 0)?.toString() == glided) {
+            ic.deleteSurroundingText(glided.length, 0)
+            updateShift(); showIdleSuggestions(); return
+        }
         revert?.let { (corrected, original) ->
             revert = null
             val before = ic.getTextBeforeCursor(corrected.length, 0)?.toString()
@@ -583,6 +600,7 @@ class YangiKeyboardService : InputMethodService(), KeyboardView.Listener, Sugges
     override fun onSpaceSwipe(dir: Int) { nextLanguage(dir) }
 
     override fun onCursorMove(steps: Int) {
+        if (searching) return
         val ic = currentInputConnection ?: return
         finishComposing()
         val code = if (steps < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT
@@ -591,32 +609,31 @@ class YangiKeyboardService : InputMethodService(), KeyboardView.Listener, Sugges
         }
     }
 
+    /** Text and position where a delete swipe began; the selection made while swiping must not move it. */
+    private class SwipeStart(val before: String, val start: Int, val end: Int)
+    private var swipeStart: SwipeStart? = null
+
     override fun onDeleteSwipe(words: Int) {
+        if (searching) return
         val ic = currentInputConnection ?: return
-        finishComposing()
-        swipeWords = words
-        val before = ic.getTextBeforeCursor(400, 0)?.toString() ?: return
-        var i = before.length; var n = 0
-        while (n < words && i > 0) {
-            while (i > 0 && before[i - 1].isWhitespace()) i--
-            while (i > 0 && !before[i - 1].isWhitespace()) i--
-            n++
+        val s = swipeStart ?: run {
+            finishComposing()
+            val before = ic.getTextBeforeCursor(400, 0)?.toString() ?: return
+            val ex = ic.getExtractedText(android.view.inputmethod.ExtractedTextRequest(), 0) ?: return
+            SwipeStart(before, ex.startOffset + minOf(ex.selectionStart, ex.selectionEnd),
+                ex.startOffset + maxOf(ex.selectionStart, ex.selectionEnd)).also { swipeStart = it }
         }
-        val ex = ic.getExtractedText(android.view.inputmethod.ExtractedTextRequest(), 0) ?: return
-        val end = ex.startOffset + ex.selectionEnd
-        val start = end - (before.length - i)
-        ic.setSelection(start, end)
+        ic.setSelection(s.start - (s.before.length - TextOps.wordsStart(s.before, words)), s.end)
     }
 
     override fun onDeleteSwipeEnd(apply: Boolean) {
+        if (searching) { if (apply) { searchQuery.setLength(0); updateSearch() }; return }
+        val s = swipeStart ?: return
+        swipeStart = null
         val ic = currentInputConnection ?: return
-        val sel = ic.getSelectedText(0)
-        if (apply && !sel.isNullOrEmpty()) ic.commitText("", 1)
-        else {
-            val ex = ic.getExtractedText(android.view.inputmethod.ExtractedTextRequest(), 0)
-            if (ex != null) { val e = ex.startOffset + ex.selectionEnd; ic.setSelection(e, e) }
-        }
-        swipeWords = 0
+        if (apply && !ic.getSelectedText(0).isNullOrEmpty()) ic.commitText("", 1)
+        else ic.setSelection(s.end, s.end)
+        glideWord = null; revert = null
         updateShift(); showIdleSuggestions()
     }
 
@@ -632,7 +649,7 @@ class YangiKeyboardService : InputMethodService(), KeyboardView.Listener, Sugges
     // ---------------------------------------------------------------- suggestions
 
     private fun refreshSuggestions() {
-        if (!::strip.isInitialized) return
+        if (!::strip.isInitialized || searching) return
         if (noSuggest || !prefs.suggestions || composing.isEmpty()) { showIdleSuggestions(); return }
         val typed = composing.toString()
         val r = engine.suggest(typed, 3, prefs.autocorrect)
@@ -643,7 +660,7 @@ class YangiKeyboardService : InputMethodService(), KeyboardView.Listener, Sugges
     private var lastWord = ""
 
     private fun showIdleSuggestions() {
-        if (!::strip.isInitialized) return
+        if (!::strip.isInitialized || searching) return
         if (noSuggest || password || !prefs.suggestions) { strip.setSuggestions(emptyList(), null, ""); return }
         val before = currentInputConnection?.getTextBeforeCursor(64, 0)?.toString() ?: ""
         // Predict only right after "word " - not mid-word and not after a sentence end.
@@ -655,7 +672,18 @@ class YangiKeyboardService : InputMethodService(), KeyboardView.Listener, Sugges
     override fun onSuggestion(word: String) {
         val ic = currentInputConnection ?: return
         revert = null
-        if (composing.isEmpty()) {
+        val glided = glideWord
+        glideWord = null
+        if (composing.isEmpty() && glided != null && ic.getTextBeforeCursor(glided.length, 0)?.toString() == glided) {
+            // Another reading of the glide: swap the word that was just written.
+            val lead = if (glided.startsWith(" ")) " " else ""
+            val cased = if (glided.trim().firstOrNull()?.isUpperCase() == true) word.replaceFirstChar { it.titlecase(lang.locale) } else word
+            ic.beginBatchEdit()
+            ic.deleteSurroundingText(glided.length, 0)
+            ic.commitText("$lead$cased ", 1)
+            ic.endBatchEdit()
+            if (prefs.learn && !password && !incognito) { engine.learnPair(glidePrev, word); engine.learn(word) }
+        } else if (composing.isEmpty()) {
             ic.commitText("$word ", 1)
             if (prefs.learn && !password && !incognito) engine.learnPair(lastWord, word)
         }
@@ -675,7 +703,7 @@ class YangiKeyboardService : InputMethodService(), KeyboardView.Listener, Sugges
             SuggestionStrip.Action.EMOJI -> openEmoji()
             SuggestionStrip.Action.CLIPBOARD -> openClipboard()
             SuggestionStrip.Action.NUMBERS -> { prefs.toggleNumberRow(); applySettings() }
-            SuggestionStrip.Action.CONVERT -> { finishComposing(); strip.showConvert() }
+            SuggestionStrip.Action.CONVERT -> { finishComposing(); convertUndo = null; strip.showConvert(false) }
             SuggestionStrip.Action.HIDE -> requestHideSelf(0)
             SuggestionStrip.Action.BACK -> { closePanels(); strip.showToolbar() }
             SuggestionStrip.Action.UNDO -> ctrlKey(KeyEvent.KEYCODE_Z, false)
@@ -718,32 +746,139 @@ class YangiKeyboardService : InputMethodService(), KeyboardView.Listener, Sugges
         currentInputConnection?.performContextMenuAction(id)
     }
 
+    /** What the last conversion replaced, so one tap can bring it back. */
+    private class Converted(val oldBefore: String, val oldAfter: String, val before: String, val after: String)
+    private var convertUndo: Converted? = null
+
     override fun onConvert(target: String) {
         val ic = currentInputConnection ?: return
         finishComposing()
         val sel = ic.getSelectedText(0)?.toString()
-        var done = false
+        var done: Converted? = null
         if (!sel.isNullOrEmpty()) {
             val out = Transliterator.convert(sel, target)
-            if (out != sel) { ic.commitText(out, 1); done = true }
+            if (out != sel) { ic.commitText(out, 1); done = Converted(sel, "", out, "") }
         } else {
-            val before = ic.getTextBeforeCursor(5000, 0)?.toString() ?: ""
-            val after = ic.getTextAfterCursor(5000, 0)?.toString() ?: ""
+            val before = ic.getTextBeforeCursor(CONVERT_MAX, 0)?.toString() ?: ""
+            val after = ic.getTextAfterCursor(CONVERT_MAX, 0)?.toString() ?: ""
             val b2 = Transliterator.convert(before, target); val a2 = Transliterator.convert(after, target)
             if (b2 != before || a2 != after) {
-                ic.beginBatchEdit()
-                ic.deleteSurroundingText(before.length, after.length)
-                ic.commitText(b2, 1); ic.commitText(a2, 0)
-                ic.endBatchEdit(); done = true
+                replaceAround(ic, before, after, b2, a2)
+                done = Converted(before, after, b2, a2)
             }
         }
-        Toast.makeText(this, if (done) R.string.converted else R.string.nothing_to_convert, Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, if (done != null) R.string.converted else R.string.nothing_to_convert, Toast.LENGTH_SHORT).show()
+        convertUndo = done
+        if (done != null) strip.showConvert(true) else strip.showToolbar()
+    }
+
+    override fun onConvertUndo() {
+        val ic = currentInputConnection ?: return
+        val c = convertUndo ?: return
+        convertUndo = null
+        // Only when the converted text is still there exactly as it was left.
+        if (ic.getTextBeforeCursor(c.before.length, 0)?.toString().orEmpty() == c.before &&
+            ic.getTextAfterCursor(c.after.length, 0)?.toString().orEmpty() == c.after)
+            replaceAround(ic, c.before, c.after, c.oldBefore, c.oldAfter)
         strip.showToolbar()
+    }
+
+    private fun replaceAround(ic: InputConnection, before: String, after: String, newBefore: String, newAfter: String) {
+        ic.beginBatchEdit()
+        ic.deleteSurroundingText(before.length, after.length)
+        ic.commitText(newBefore, 1)
+        if (newAfter.isNotEmpty()) ic.commitText(newAfter, 0)
+        ic.endBatchEdit()
+    }
+
+    override fun onForgetWord(word: String) {
+        engine.forget(word)
+        Toast.makeText(this, getString(R.string.word_forgotten, word), Toast.LENGTH_SHORT).show()
+        if (composing.isEmpty()) showIdleSuggestions() else refreshSuggestions()
+    }
+
+    override fun onSuggestionsRestored() { if (composing.isEmpty()) showIdleSuggestions() else refreshSuggestions() }
+
+    // ---------------------------------------------------------------- search (emoji, clipboard)
+
+    private enum class Search { EMOJI, CLIPS }
+    /** While set, keys type into the search box in the strip and not into the app. */
+    private var search: Search? = null
+    private val searching get() = search != null
+    private val searchQuery = StringBuilder()
+    private var emojiSearch: EmojiSearch? = null
+
+    private fun beginSearch(what: Search) {
+        finishComposing()
+        closePanels()
+        search = what
+        searchQuery.setLength(0)
+        kv.shift = KeyboardView.ShiftState.OFF; oneShotShift = false
+        manualNumpad = false; mode = Mode.ALPHA
+        applySettings()
+        updateSearch()
+    }
+
+    private fun endSearch() {
+        if (search == null) return
+        search = null
+        searchQuery.setLength(0)
+        if (!::strip.isInitialized) return
+        applySettings()
+        strip.showToolbar()
+        updateShift(); showIdleSuggestions()
+    }
+
+    private fun searchType(text: String) {
+        if (searchQuery.length + text.length <= 40) searchQuery.append(text)
+        if (kv.shift == KeyboardView.ShiftState.ON) { kv.shift = KeyboardView.ShiftState.OFF; oneShotShift = false }
+        updateSearch()
+    }
+
+    private fun searchDelete() {
+        if (searchQuery.isEmpty()) return
+        searchQuery.setLength(searchQuery.length - Character.charCount(Character.codePointBefore(searchQuery, searchQuery.length)))
+        updateSearch()
+    }
+
+    private fun updateSearch() {
+        val q = searchQuery.toString()
+        val results = when (search ?: return) {
+            Search.EMOJI -> {
+                val index = emojiSearch ?: try {
+                    assets.open("emoji_names.txt").bufferedReader().useLines { EmojiSearch(it) }
+                } catch (_: Exception) { EmojiSearch(emptySequence()) }.also { emojiSearch = it }
+                index.find(q) { emoji.canShow(it) }
+            }
+            Search.CLIPS -> clipHistory.find(q).map { it.text }
+        }
+        strip.showSearch(q, results, if (search == Search.EMOJI) R.string.search_emoji else R.string.search_clips)
+    }
+
+    override fun onSearchPick(value: String) {
+        currentInputConnection?.commitText(value, 1)
+        if (search == Search.EMOJI) emoji.addRecent(value)
+    }
+
+    override fun onSearchClose() {
+        val was = search
+        endSearch()
+        if (was == Search.CLIPS) openClipboard() else if (was == Search.EMOJI) openEmoji()
+    }
+
+    override fun onEmojiSearch() { beginSearch(Search.EMOJI) }
+
+    override fun onClipSearch() { beginSearch(Search.CLIPS) }
+
+    /** Saves the current clip to the history. In incognito it is only marked as seen. */
+    private fun captureClip(changed: Boolean) {
+        clipboard?.let { clipHistory.capture(it, changed, keep = !incognito) }
     }
 
     // ---------------------------------------------------------------- panels
 
     private fun openEmoji() {
+        endSearch()
         finishComposing()
         clipPanel.visibility = View.GONE; tbEdit.visibility = View.GONE; editPanel.visibility = View.GONE
         emoji.visibility = View.VISIBLE; emoji.open()
@@ -751,8 +886,9 @@ class YangiKeyboardService : InputMethodService(), KeyboardView.Listener, Sugges
     }
 
     private fun openClipboard() {
+        endSearch()
         finishComposing()
-        clipboard?.let { clipHistory.capture(it) }
+        captureClip(false)
         emoji.visibility = View.GONE; tbEdit.visibility = View.GONE; editPanel.visibility = View.GONE
         clipPanel.visibility = View.VISIBLE; clipPanel.refresh()
         kv.cancelAll(); kv.visibility = View.INVISIBLE
@@ -769,9 +905,9 @@ class YangiKeyboardService : InputMethodService(), KeyboardView.Listener, Sugges
 
     override fun onEmojiDelete() {
         val ic = currentInputConnection ?: return
-        val before = ic.getTextBeforeCursor(2, 0)?.toString() ?: ""
-        val n = if (before.length == 2 && Character.isSurrogatePair(before[0], before[1])) 2 else 1
-        if (before.isNotEmpty()) ic.deleteSurroundingText(minOf(n, before.length), 0)
+        // The editor's own backspace knows flags, families and skin tones; it also handles a selection.
+        ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL))
+        ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL))
     }
 
     override fun onEmojiClose() { closePanels() }
@@ -809,6 +945,7 @@ class YangiKeyboardService : InputMethodService(), KeyboardView.Listener, Sugges
 
     override fun onToolbarEdit() {
         if (!::kv.isInitialized) return
+        endSearch()
         finishComposing()
         emoji.visibility = View.GONE; clipPanel.visibility = View.GONE; editPanel.visibility = View.GONE
         tbEdit.visibility = View.VISIBLE; tbEdit.open(strip.items)
@@ -840,6 +977,11 @@ class YangiKeyboardService : InputMethodService(), KeyboardView.Listener, Sugges
         return UZ_APOS.replace(w) { m -> m.groupValues[1] + "\u02BB" }
     }
 
+    private fun stopVoice() {
+        try { recognizer?.destroy() } catch (_: Exception) {}
+        recognizer = null
+    }
+
     private fun startVoice() {
         finishComposing()
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -856,12 +998,7 @@ class YangiKeyboardService : InputMethodService(), KeyboardView.Listener, Sugges
         val rec = try { SpeechRecognizer.createSpeechRecognizer(this) } catch (_: Exception) { null }
         if (rec == null) { Toast.makeText(this, R.string.voice_unavailable, Toast.LENGTH_LONG).show(); return }
         recognizer = rec
-        val tag = when {
-            lang.id.startsWith("uz") -> "uz-UZ"
-            lang.id.startsWith("ru") -> "ru-RU"
-            lang.id.startsWith("tr") -> "tr-TR"
-            else -> "en-US"
-        }
+        val tag = lang.locale.toLanguageTag()
         rec.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
                 Toast.makeText(this@YangiKeyboardService, R.string.voice_speak, Toast.LENGTH_SHORT).show()
@@ -902,6 +1039,7 @@ class YangiKeyboardService : InputMethodService(), KeyboardView.Listener, Sugges
     }
 
     private fun openEditPanel() {
+        endSearch()
         if (!::kv.isInitialized) return
         finishComposing()
         emoji.visibility = View.GONE; clipPanel.visibility = View.GONE; tbEdit.visibility = View.GONE
@@ -941,6 +1079,7 @@ class YangiKeyboardService : InputMethodService(), KeyboardView.Listener, Sugges
     override fun onEditClose() { closePanels(); strip.showToolbar() }
 
     override fun onGlide(path: String) {
+        if (searching) { engine.glide(path, 1).firstOrNull()?.let { searchType(it) }; return }
         val ic = currentInputConnection ?: return
         finishComposing()
         revert = null
@@ -955,15 +1094,19 @@ class YangiKeyboardService : InputMethodService(), KeyboardView.Listener, Sugges
         val lead = if (before.isEmpty() || before.last().isWhitespace() || before.last() in "([\"«") "" else " "
         ic.commitText(lead + best, 1)
         if (prefs.learn && !incognito) engine.learnPair(lastWord, list.first())
+        glidePrev = lastWord
         lastWord = list.first()
         if (oneShotShift) { kv.shift = KeyboardView.ShiftState.OFF; oneShotShift = false }
         glideWord = lead + best
         strip.setSuggestions(list.drop(1), null, null)
     }
 
+    /** Text the last glide wrote, until the next edit; and the word before it. */
     private var glideWord: String? = null
+    private var glidePrev = ""
 
     private companion object {
+        const val CONVERT_MAX = 20000
         val UZ_APOS = Regex("([oOgG])['ʼ`‘’]")
         val PREV_WORD = Regex("([\\p{L}'ʼ‘’-]+) $")
     }

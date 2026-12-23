@@ -2,6 +2,7 @@ package uz.yangiuzbkey.keyboard.ime
 
 import android.content.Context
 import java.io.File
+import java.io.InputStream
 import java.util.Locale
 import java.util.concurrent.Executors
 import uz.yangiuzbkey.keyboard.keyboard.Language
@@ -12,7 +13,9 @@ import uz.yangiuzbkey.keyboard.keyboard.Language
  * The bundled dictionary is a frequency-ordered word list; words the user types
  * are learned locally (never leave the device) and ranked above it.
  */
-class SuggestionEngine(private val context: Context) {
+class SuggestionEngine(private val dir: File, private val asset: (String) -> InputStream) {
+
+    constructor(context: Context) : this(context.filesDir, { context.assets.open(it) })
 
     class Result(val words: List<String>, val autocorrect: String?)
 
@@ -25,6 +28,11 @@ class SuggestionEngine(private val context: Context) {
     /** Learned word pairs: previous word -> (next word -> count). */
     private val bigrams = HashMap<String, HashMap<String, Int>>()
     private var bigramCount = 0
+    /** Words the user removed from the suggestions. */
+    private val blocked = HashSet<String>()
+    /** Bundled "previous word -> likely next words", used until the user's own pairs exist. */
+    @Volatile private var starter: Map<String, List<String>> = emptyMap()
+    @Volatile private var morph: UzMorph? = null
     private var locale: Locale = Locale.ROOT
     private var dirty = false
 
@@ -33,12 +41,12 @@ class SuggestionEngine(private val context: Context) {
         flush()
         langId = lang.id
         locale = lang.locale
-        words = emptyArray(); rank = HashMap()
-        synchronized(learned) { learned.clear(); bigrams.clear(); bigramCount = 0 }
+        words = emptyArray(); rank = HashMap(); starter = emptyMap(); morph = null
+        synchronized(learned) { learned.clear(); bigrams.clear(); bigramCount = 0; blocked.clear() }
         val id = lang.id
         io.execute {
             val list = try {
-                context.assets.open(lang.dictAsset).bufferedReader().useLines { s ->
+                asset(lang.dictAsset).bufferedReader().useLines { s ->
                     s.map { it.trim() }.filter { it.isNotEmpty() }.toList()
                 }
             } catch (_: Exception) { emptyList() }
@@ -64,11 +72,20 @@ class SuggestionEngine(private val context: Context) {
                     }
                 }
             } catch (_: Exception) {}
+            val hidden = try {
+                blockedFile(id).takeIf { it.exists() }?.readLines()?.filter { it.isNotEmpty() } ?: emptyList()
+            } catch (_: Exception) { emptyList() }
+            val next = if (!lang.uzbek) emptyMap() else try {
+                asset("next/$id.txt").bufferedReader().useLines { s ->
+                    s.map { it.split('\t') }.filter { it.size == 2 }.associate { it[0] to it[1].split(' ') }
+                }
+            } catch (_: Exception) { emptyMap() }
             if (langId == id) {
-                words = list.toTypedArray(); rank = r
+                words = list.toTypedArray(); rank = r; starter = next; morph = UzMorph.forLanguage(id)
                 synchronized(learned) {
                     learned.clear(); learned.putAll(l)
                     bigrams.clear(); bigrams.putAll(bg); bigramCount = bc
+                    blocked.clear(); blocked.addAll(hidden)
                 }
             }
         }
@@ -89,9 +106,10 @@ class SuggestionEngine(private val context: Context) {
         val first = p[0]; val last = p[p.length - 1]
         val scored = ArrayList<Pair<String, Int>>()
         val seen = HashSet<String>()
+        val hidden = synchronized(learned) { HashSet(blocked) }
         fun consider(w: String, base: Int) {
-            if (w.length < 2 || w in seen) return
-            val letters = w.filter { it.isLetter() && it != '\u02BB' }
+            if (w.length < 2 || w[0] != first || w in seen || w in hidden) return
+            val letters = w.filter { it.isLetter() && it != '\u02BB' && it != '\u02BC' }
             if (letters.isEmpty() || letters[0] != first || letters[letters.length - 1] != last) return
             var j = 0
             var prev = ' '
@@ -114,8 +132,9 @@ class SuggestionEngine(private val context: Context) {
         return scored.sortedBy { it.second }.take(max).map { it.first }
     }
 
-    private fun learnedFile(id: String) = File(context.filesDir, "learned_$id.txt")
-    private fun bigramFile(id: String) = File(context.filesDir, "bigram_$id.txt")
+    private fun learnedFile(id: String) = File(dir, "learned_$id.txt")
+    private fun bigramFile(id: String) = File(dir, "bigram_$id.txt")
+    private fun blockedFile(id: String) = File(dir, "blocked_$id.txt")
 
     /** Remembers that [next] followed [prev], for next-word prediction. */
     fun learnPair(prev: String, next: String) {
@@ -150,16 +169,19 @@ class SuggestionEngine(private val context: Context) {
     fun predict(prev: String, max: Int = 3): List<String> {
         val p = prev.lowercase(locale)
         val hits = synchronized(learned) {
-            bigrams[p]?.entries?.sortedByDescending { it.value }?.take(max)?.map { it.key }
-        } ?: emptyList()
+            val own = bigrams[p]?.entries?.sortedByDescending { it.value }?.map { it.key } ?: emptyList()
+            (own + (starter[p] ?: emptyList())).distinct().filter { it !in blocked }.take(max)
+        }
         val capital = prev.firstOrNull()?.isUpperCase() == true && prev.length > 1 && prev.drop(1).any { it.isUpperCase() }
         return hits.map { if (capital) it.uppercase(locale) else it }
     }
 
     fun isKnown(word: String): Boolean {
         val w = word.lowercase(locale)
-        return rank.containsKey(w) || synchronized(learned) { (learned[w] ?: 0) >= 2 }
+        return inVocabulary(w) || morph?.isInflected(w) { inVocabulary(it) } == true
     }
+
+    private fun inVocabulary(w: String) = rank.containsKey(w) || synchronized(learned) { (learned[w] ?: 0) >= 2 }
 
     /** Remembers a word the user committed. Short or numeric strings are ignored. */
     fun learn(word: String) {
@@ -167,15 +189,36 @@ class SuggestionEngine(private val context: Context) {
         val w = word.lowercase(locale)
         synchronized(learned) {
             learned[w] = (learned[w] ?: 0) + 1
-            if (learned.size > 5000) learned.remove(learned.keys.first())
+            if (learned.size > MAX_LEARNED) trimLearned(w)
         }
         dirty = true
     }
 
-    fun forget(word: String) {
-        synchronized(learned) { learned.remove(word.lowercase(locale)) }
-        dirty = true
+    /** Makes room by dropping the least used words, oldest first; [keep] was just typed. */
+    private fun trimLearned(keep: String) {
+        learned.entries.filter { it.key != keep }.sortedBy { it.value }.take(MAX_LEARNED / 10).map { it.key }
+            .forEach { learned.remove(it) }
     }
+
+    /** Never suggests [word] again (until the learned words are cleared). */
+    fun forget(word: String) {
+        val id = langId ?: return
+        val w = word.lowercase(locale)
+        val hidden = synchronized(learned) {
+            learned.remove(w)
+            for (m in bigrams.values) if (m.remove(w) != null) bigramCount--
+            blocked += w
+            blocked.joinToString("\n")
+        }
+        dirty = true
+        io.execute { try { blockedFile(id).writeText(hidden) } catch (_: Exception) {} }
+    }
+
+    /** Waits until queued file work is done (tests). */
+    internal fun awaitIdle() { io.submit {}.get() }
+
+    /** Releases the worker thread after the pending writes. */
+    fun close() { flush(); io.shutdown() }
 
     fun flush() {
         val id = langId ?: return
@@ -196,10 +239,10 @@ class SuggestionEngine(private val context: Context) {
     }
 
     fun clearLearned() {
-        synchronized(learned) { learned.clear(); bigrams.clear(); bigramCount = 0 }
+        synchronized(learned) { learned.clear(); bigrams.clear(); bigramCount = 0; blocked.clear() }
         dirty = false
         io.execute {
-            context.filesDir.listFiles()?.filter { it.name.startsWith("learned_") || it.name.startsWith("bigram_") }?.forEach { it.delete() }
+            dir.listFiles()?.filter { it.name.startsWith("learned_") || it.name.startsWith("bigram_") || it.name.startsWith("blocked_") }?.forEach { it.delete() }
         }
     }
 
@@ -212,17 +255,21 @@ class SuggestionEngine(private val context: Context) {
         val low = typed.lowercase(locale)
         val dict = words
         val out = LinkedHashSet<String>()
+        val hidden = synchronized(learned) { HashSet(blocked) }
 
         // 1. Learned words with this prefix (most used first).
         val learnedHits = synchronized(learned) {
-            learned.entries.filter { it.key.startsWith(low) && it.key != low && it.value >= 1 }
+            learned.entries.filter { it.key.startsWith(low) && it.key != low && it.key !in hidden }
                 .sortedByDescending { it.value }.take(max).map { it.key }
         }
         // 2. Dictionary completions in frequency order.
         val completions = ArrayList<String>()
         for (w in dict) {
             if (completions.size >= max * 2) break
-            if (w.length > low.length && w.regionMatches(0, low, 0, low.length, ignoreCase = true)) completions += w.lowercase(locale)
+            if (w.length > low.length && w.regionMatches(0, low, 0, low.length, ignoreCase = true)) {
+                val lw = w.lowercase(locale)
+                if (lw !in hidden) completions += lw
+            }
         }
 
         // 3. Corrections when the typed word is unknown.
@@ -237,6 +284,7 @@ class SuggestionEngine(private val context: Context) {
                 val w = dict[i]
                 if (kotlin.math.abs(w.length - low.length) > limit) continue
                 val lw = w.lowercase(locale)
+                if (lw in hidden) continue
                 // Most typos keep the first letter; allow a change there only at distance 1.
                 val d = distance(low, lw, limit)
                 if (d > limit) continue
@@ -256,13 +304,10 @@ class SuggestionEngine(private val context: Context) {
         return Result(result.take(max).map { applyCase(typed, it) }, correction?.let { applyCase(typed, it) })
     }
 
-    /** Predictions after a space: frequent words that commonly start a phrase. */
-    fun nextWords(max: Int = 3): List<String> {
-        val dict = words
-        return dict.asSequence().filter { it.length > 1 }.take(max).toList()
+    private companion object {
+        const val MAX_BIGRAMS = 20000
+        const val MAX_LEARNED = 5000
     }
-
-    private companion object { const val MAX_BIGRAMS = 20000 }
 
     private fun applyCase(typed: String, w: String): String {
         if (typed.length > 1 && typed.all { !it.isLetter() || it.isUpperCase() }) return w.uppercase(locale)

@@ -94,6 +94,11 @@
     </PreferenceCategory>
 
     <PreferenceCategory app:title="@string/pref_cat_uzbek" app:iconSpaceReserved="false">
+        <Preference
+            app:key="open_alphabet"
+            app:title="@string/alphabet_title"
+            app:summary="@string/alphabet_summary"
+            app:iconSpaceReserved="false" />
         <SwitchPreferenceCompat
             app:key="auto_convert"
             app:defaultValue="true"
@@ -133,6 +138,14 @@
             app:key="shortcuts_edit"
             app:title="@string/pref_shortcuts"
             app:summary="@string/pref_shortcuts_sum"
+            app:iconSpaceReserved="false" />
+        <ListPreference
+            app:key="clip_keep"
+            app:defaultValue="0"
+            app:entries="@array/clip_keep_entries"
+            app:entryValues="@array/clip_keep_values"
+            app:title="@string/pref_clip_keep"
+            app:useSimpleSummaryProvider="true"
             app:iconSpaceReserved="false" />
         <SwitchPreferenceCompat
             app:key="double_space"
