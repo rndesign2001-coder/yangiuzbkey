@@ -23,7 +23,7 @@ android {
         applicationId = "uz.yangiuzbkey.keyboard"
         minSdk = 24
         targetSdk = 36
-        versionCode = 15
+        versionCode = 16
         versionName = "1.1.0"
         vectorDrawables.useSupportLibrary = true
     }
